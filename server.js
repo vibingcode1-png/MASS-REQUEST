@@ -10,20 +10,35 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const BASE_URL = `http://localhost:${PORT}`;
+
+// Palitan ng TARGET_URL env kung ibang host ang ite-test (hal. https://vision.hmwsinc.com:4200)
+const BASE_URL = process.env.TARGET_URL || `http://localhost:${PORT}`;
 
 // Hardcoded credentials
 const HARDCODED_USERNAME = 'kharslee';
 const HARDCODED_PASSWORD = '123456789';
 
-// Delay sa pagitan ng bawat request (ms)
-const REQUEST_DELAY_MS = 25;
+// Throughput tuning
+const CONCURRENCY = Number(process.env.CONCURRENCY) || 10; // Ilang sabay-sabay na workers
+const REQUEST_DELAY_MS = Number(process.env.REQUEST_DELAY_MS) || 5; // Maliit na delay per worker cycle
+const FETCH_ROOT_ON_SUCCESS = process.env.FETCH_ROOT_ON_SUCCESS === 'true'; // Default false para mas mabilis
+
+const httpAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: Math.max(16, CONCURRENCY * 2),
+});
+
+const httpsAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: Math.max(16, CONCURRENCY * 2),
+});
 
 const httpClient = axios.create({
   baseURL: BASE_URL,
   timeout: 8000,
-  httpAgent: new http.Agent({ keepAlive: true, maxSockets: 8 }),
-  httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 8 }),
+  validateStatus: () => true,
+  httpAgent,
+  httpsAgent,
   headers: {
     Accept: 'application/json, text/plain, */*',
     'X-Requested-With': 'XMLHttpRequest',
@@ -86,6 +101,8 @@ function evaluateLoginResult(payload, httpStatus) {
       'error',
       'unauthorized',
       'denied',
+      'too many requests',
+      'rate limit',
     ].some((word) => normalized.includes(word));
 
     if (hasFailureWord) {
@@ -158,11 +175,12 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Tuloy-tuloy na background loop state sa server
 const loopState = {
   running: false,
   stopRequested: false,
   statusText: 'Idle',
+  targetUrl: BASE_URL,
+  concurrency: CONCURRENCY,
   username: HARDCODED_USERNAME,
   password: HARDCODED_PASSWORD,
   totalAttempts: 0,
@@ -174,6 +192,38 @@ const loopState = {
   finishedAt: null,
   lastError: null,
 };
+
+async function runWorker() {
+  while (!loopState.stopRequested) {
+    loopState.totalAttempts += 1;
+
+    try {
+      const res = await requestLogin(HARDCODED_USERNAME, HARDCODED_PASSWORD);
+      const isValid = evaluateLoginResult(res.data, res.status);
+      loopState.lastStatusCode = res.status;
+
+      if (isValid) {
+        if (FETCH_ROOT_ON_SUCCESS) {
+          await fetchRootHtml(res.cookieString).catch(() => {});
+        }
+        loopState.totalSuccess += 1;
+        loopState.lastOutcome = 'SUCCESS';
+      } else {
+        loopState.totalFailed += 1;
+        loopState.lastOutcome = 'FAILED';
+      }
+    } catch (err) {
+      loopState.totalFailed += 1;
+      loopState.lastOutcome = 'ERROR';
+      loopState.lastError = err.message;
+    }
+
+    if (loopState.stopRequested) break;
+    if (REQUEST_DELAY_MS > 0) {
+      await sleep(REQUEST_DELAY_MS);
+    }
+  }
+}
 
 async function runContinuousLoginLoop() {
   loopState.running = true;
@@ -189,34 +239,8 @@ async function runContinuousLoginLoop() {
   loopState.lastError = null;
 
   try {
-    while (!loopState.stopRequested) {
-      loopState.totalAttempts += 1;
-
-      try {
-        const res = await requestLogin(HARDCODED_USERNAME, HARDCODED_PASSWORD);
-        const isValid = evaluateLoginResult(res.data, res.status);
-        loopState.lastStatusCode = res.status;
-
-        if (isValid) {
-          await fetchRootHtml(res.cookieString).catch(() => {});
-          loopState.totalSuccess += 1;
-          loopState.lastOutcome = 'SUCCESS';
-        } else {
-          loopState.totalFailed += 1;
-          loopState.lastOutcome = 'FAILED';
-        }
-      } catch (err) {
-        loopState.totalFailed += 1;
-        loopState.lastOutcome = 'ERROR';
-        loopState.lastError = err.message;
-      }
-
-      if (loopState.stopRequested) break;
-      if (REQUEST_DELAY_MS > 0) {
-        await sleep(REQUEST_DELAY_MS);
-      }
-    }
-
+    const workers = Array.from({ length: CONCURRENCY }, () => runWorker());
+    await Promise.all(workers);
     loopState.statusText = loopState.stopRequested ? 'Stopped' : 'Idle';
   } catch (err) {
     loopState.lastError = err.message;
@@ -241,7 +265,7 @@ app.post('/api/start-loop', (req, res) => {
 
   return res.json({
     ok: true,
-    message: 'Nagsimula na ang tuloy-tuloy na login loop.',
+    message: `Nagsimula na ang login loop (${CONCURRENCY} workers).`,
     state: loopState,
   });
 });
@@ -270,5 +294,5 @@ app.get('/api/status', (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`Server running on ${BASE_URL}`);
+  console.log(`Server running on http://localhost:${PORT} -> target: ${BASE_URL}`);
 });
