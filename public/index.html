@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Continuous Login Loop</title>
+  <style>
+    :root {
+      --bg: #07090d;
+      --surface: #0d1117;
+      --surface-2: #11161f;
+      --surface-3: #090d13;
+      --border: #1e2633;
+      --border-strong: #2a3548;
+      --text: #e6edf3;
+      --muted: #7d8590;
+      --neon: #22c55e;
+      --neon-bright: #4ade80;
+      --neon-dim: rgba(34, 197, 94, 0.11);
+      --neon-border: rgba(34, 197, 94, 0.36);
+      --fail: #ef4444;
+      --fail-bright: #f87171;
+      --fail-dim: rgba(239, 68, 68, 0.13);
+      --fail-border: rgba(239, 68, 68, 0.42);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      overscroll-behavior: none;
+      touch-action: manipulation;
+    }
+
+    body {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(circle at 50% 0%, rgba(34, 197, 94, 0.06), transparent 55%),
+        linear-gradient(rgba(34, 197, 94, 0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(34, 197, 94, 0.03) 1px, transparent 1px);
+      background-size: 100% 100%, 24px 24px, 24px 24px;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+    }
+
+    .wrap {
+      width: 100%;
+      max-width: 440px;
+      max-height: 100%;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      scrollbar-width: none;
+    }
+
+    .wrap::-webkit-scrollbar {
+      display: none;
+    }
+
+    .panel {
+      flex-shrink: 0;
+      background: linear-gradient(180deg, rgba(16, 22, 31, 0.96) 0%, var(--surface) 100%);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow:
+        0 14px 34px rgba(0, 0, 0, 0.7),
+        inset 0 1px 0 rgba(255, 255, 255, 0.03);
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(30, 38, 51, 0.8);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.11em;
+      text-transform: uppercase;
+      color: var(--text);
+    }
+
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--muted);
+      transition: background-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .pulse-dot.live {
+      background: var(--neon-bright);
+      box-shadow: 0 0 10px rgba(74, 222, 128, 0.75);
+      animation: pulse 1.4s infinite ease-in-out;
+    }
+
+    .pulse-dot.stopped {
+      background: var(--fail-bright);
+      box-shadow: 0 0 8px rgba(248, 113, 113, 0.5);
+    }
+
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.25); opacity: 0.65; }
+    }
+
+    .status-pill {
+      font-size: 0.66rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--muted);
+    }
+
+    .status-pill.live {
+      color: var(--neon-bright);
+      background: var(--neon-dim);
+      border-color: var(--neon-border);
+    }
+
+    .status-pill.stopped {
+      color: var(--fail-bright);
+      background: var(--fail-dim);
+      border-color: var(--fail-border);
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .stat {
+      position: relative;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 12px 14px;
+      text-align: center;
+      overflow: hidden;
+    }
+
+    .stat::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: transparent;
+    }
+
+    .stat.success {
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.14) 0%, rgba(17, 22, 31, 0.92) 100%);
+      border-color: var(--neon-border);
+    }
+
+    .stat.success::before {
+      background: var(--neon-bright);
+    }
+
+    .stat.failed {
+      background: linear-gradient(180deg, rgba(239, 68, 68, 0.15) 0%, rgba(17, 22, 31, 0.92) 100%);
+      border-color: var(--fail-border);
+    }
+
+    .stat.failed::before {
+      background: var(--fail-bright);
+    }
+
+    .stat-title {
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.13em;
+      text-transform: uppercase;
+      margin-bottom: 7px;
+    }
+
+    .stat.success .stat-title {
+      color: var(--neon-bright);
+    }
+
+    .stat.failed .stat-title {
+      color: var(--fail-bright);
+    }
+
+    .stat-value {
+      font-size: 2.85rem;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      letter-spacing: -0.02em;
+    }
+
+    .stat.success .stat-value {
+      color: var(--neon-bright);
+      text-shadow: 0 0 18px rgba(34, 197, 94, 0.28);
+    }
+
+    .stat.failed .stat-value {
+      color: var(--fail-bright);
+      text-shadow: 0 0 18px rgba(239, 68, 68, 0.25);
+    }
+
+    .tracker-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .tracker-cell {
+      background: var(--surface-3);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 8px;
+      text-align: center;
+      min-width: 0;
+    }
+
+    .tracker-label {
+      display: block;
+      font-size: 0.6rem;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+
+    .tracker-num {
+      display: block;
+      font-size: 0.78rem;
+      font-weight: 800;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tracker-cell.line .tracker-num {
+      color: var(--neon-bright);
+    }
+
+    .btn {
+      width: 100%;
+      padding: 12px 16px;
+      border: 1px solid var(--neon-border);
+      border-radius: 10px;
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.19) 0%, rgba(34, 197, 94, 0.11) 100%);
+      color: var(--neon-bright);
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: transform 0.08s ease, background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn:active:not(:disabled) {
+      transform: scale(0.99);
+    }
+
+    .btn:hover:not(:disabled) {
+      background: rgba(34, 197, 94, 0.25);
+      border-color: var(--neon);
+    }
+
+    .btn.stop {
+      border-color: var(--fail-border);
+      background: linear-gradient(180deg, rgba(239, 68, 68, 0.2) 0%, rgba(239, 68, 68, 0.12) 100%);
+      color: var(--fail-bright);
+      box-shadow: 0 0 18px rgba(239, 68, 68, 0.16);
+    }
+
+    .btn.stop:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.27);
+      border-color: var(--fail);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .box-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 7px;
+    }
+
+    .box-label {
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.11em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .box-meta {
+      font-size: 0.65rem;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.06em;
+    }
+
+    .fixed-box {
+      height: 40px;
+      min-height: 40px;
+      max-height: 40px;
+      background: var(--surface-3);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+
+    .fixed-val {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .fixed-val.pass {
+      color: var(--neon-bright);
+    }
+
+    .outcome-box {
+      height: 54px;
+      min-height: 54px;
+      max-height: 54px;
+      background: var(--surface-3);
+      border: 1px dashed var(--border-strong);
+      border-radius: 9px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      overflow: hidden;
+    }
+
+    .outcome-tag {
+      font-size: 0.82rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+
+    .outcome-tag.ok {
+      color: var(--neon-bright);
+    }
+
+    .outcome-tag.bad {
+      color: var(--fail-bright);
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="panel">
+      <div class="header">
+        <div class="brand">
+          <span id="pulseDot" class="pulse-dot"></span>
+          <span>Continuous Login</span>
+        </div>
+        <span id="statusBadge" class="status-pill">Idle</span>
+      </div>
+
+      <div class="stats">
+        <div class="stat success">
+          <div class="stat-title">Success</div>
+          <div id="successCount" class="stat-value">0</div>
+        </div>
+        <div class="stat failed">
+          <div class="stat-title">Failed</div>
+          <div id="failedCount" class="stat-value">0</div>
+        </div>
+      </div>
+
+      <div class="tracker-grid" aria-label="Loop Tracker">
+        <div class="tracker-cell line">
+          <span class="tracker-label">Attempts</span>
+          <span id="attemptsVal" class="tracker-num">0</span>
+        </div>
+        <div class="tracker-cell">
+          <span class="tracker-label">HTTP</span>
+          <span id="httpVal" class="tracker-num">--</span>
+        </div>
+        <div class="tracker-cell">
+          <span class="tracker-label">State</span>
+          <span id="statusVal" class="tracker-num">Idle</span>
+        </div>
+      </div>
+
+      <button id="actionBtn" class="btn" type="button">Start Loop</button>
+    </section>
+
+    <section class="panel" aria-label="Hardcoded Target Credentials">
+      <div class="box-head">
+        <span class="box-label">Username</span>
+        <span class="box-meta">HARDCODED</span>
+      </div>
+      <div class="fixed-box">
+        <span id="userVal" class="fixed-val">kharslee</span>
+      </div>
+
+      <div class="box-head">
+        <span class="box-label">Password</span>
+        <span class="box-meta">HARDCODED</span>
+      </div>
+      <div class="fixed-box">
+        <span id="passVal" class="fixed-val pass">123456789</span>
+      </div>
+
+      <div class="box-head">
+        <span class="box-label">Last Request Result</span>
+        <span class="box-meta">LIVE POLL</span>
+      </div>
+      <div class="outcome-box">
+        <span class="box-label" style="margin:0;">LAST OUTCOME</span>
+        <span id="outcomeVal" class="outcome-tag">--</span>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+    document.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
+    document.addEventListener('gestureend', (e) => e.preventDefault(), { passive: false });
+
+    let lastTouchEnd = 0;
+    document.addEventListener(
+      'touchend',
+      (e) => {
+        const now = Date.now();
+        if (now - lastTouchEnd <= 300) {
+          e.preventDefault();
+        }
+        lastTouchEnd = now;
+      },
+      { passive: false }
+    );
+
+    const actionBtn = document.getElementById('actionBtn');
+    const pulseDotEl = document.getElementById('pulseDot');
+    const statusBadgeEl = document.getElementById('statusBadge');
+    const successCountEl = document.getElementById('successCount');
+    const failedCountEl = document.getElementById('failedCount');
+    const attemptsValEl = document.getElementById('attemptsVal');
+    const httpValEl = document.getElementById('httpVal');
+    const statusValEl = document.getElementById('statusVal');
+    const userValEl = document.getElementById('userVal');
+    const passValEl = document.getElementById('passVal');
+    const outcomeValEl = document.getElementById('outcomeVal');
+
+    let isRunning = false;
+    let isStopping = false;
+
+    function setButtonAsStop(stopping = false) {
+      actionBtn.classList.add('stop');
+      actionBtn.disabled = stopping;
+      actionBtn.textContent = stopping ? 'Stopping...' : 'Stop';
+    }
+
+    function setButtonAsStart() {
+      actionBtn.classList.remove('stop');
+      actionBtn.disabled = false;
+      actionBtn.textContent = 'Start Loop';
+    }
+
+    function updateStatusIndicator(statusText, running) {
+      const normalized = (statusText || (running ? 'Running' : 'Idle')).toUpperCase();
+      statusBadgeEl.textContent = normalized;
+      statusValEl.textContent = statusText || (running ? 'Running' : 'Idle');
+
+      pulseDotEl.classList.remove('live', 'stopped');
+      statusBadgeEl.classList.remove('live', 'stopped');
+
+      if (running) {
+        pulseDotEl.classList.add('live');
+        statusBadgeEl.classList.add('live');
+      } else if (normalized.includes('STOP') || normalized.includes('ERR')) {
+        pulseDotEl.classList.add('stopped');
+        statusBadgeEl.classList.add('stopped');
+      }
+    }
+
+    function applyState(data) {
+      isRunning = Boolean(data.running);
+      if (!isRunning) {
+        isStopping = false;
+      }
+
+      if (data.username) userValEl.textContent = data.username;
+      if (data.password) passValEl.textContent = data.password;
+
+      successCountEl.textContent = String(Number(data.totalSuccess) || 0);
+      failedCountEl.textContent = String(Number(data.totalFailed) || 0);
+      attemptsValEl.textContent = String(Number(data.totalAttempts) || 0);
+      httpValEl.textContent = data.lastStatusCode ? String(data.lastStatusCode) : '--';
+
+      const outcome = (data.lastOutcome || '--').toUpperCase();
+      outcomeValEl.textContent = outcome;
+      outcomeValEl.classList.remove('ok', 'bad');
+      if (outcome === 'SUCCESS') {
+        outcomeValEl.classList.add('ok');
+      } else if (outcome === 'FAILED' || outcome === 'ERROR') {
+        outcomeValEl.classList.add('bad');
+      }
+
+      updateStatusIndicator(data.statusText, isRunning);
+
+      if (isRunning) {
+        setButtonAsStop(isStopping);
+      } else {
+        setButtonAsStart();
+      }
+    }
+
+    async function syncStatus() {
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        applyState(data);
+      } catch {}
+    }
+
+    actionBtn.addEventListener('click', async () => {
+      if (isRunning) {
+        if (isStopping) return;
+        isStopping = true;
+        setButtonAsStop(true);
+
+        try {
+          const res = await fetch('/api/stop-loop', { method: 'POST' });
+          const data = await res.json();
+          if (data.state) applyState(data.state);
+        } catch {
+          isStopping = false;
+          setButtonAsStop(false);
+        }
+        return;
+      }
+
+      isRunning = true;
+      isStopping = false;
+      setButtonAsStop(false);
+      updateStatusIndicator('Running', true);
+
+      try {
+        const res = await fetch('/api/start-loop', { method: 'POST' });
+        const data = await res.json();
+        if (data.state) {
+          applyState(data.state);
+        } else {
+          await syncStatus();
+        }
+      } catch {
+        isRunning = false;
+        setButtonAsStart();
+        updateStatusIndicator('Idle', false);
+      }
+    });
+
+    syncStatus();
+    setInterval(syncStatus, 1000);
+  </script>
+</body>
+</html>
