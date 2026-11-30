@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
@@ -11,14 +12,45 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const TARGET_ORIGIN = 'https://vision.hmwsinc.com:4200';
+// Nakaturo sa sarili mong Node.js server by default
+const TARGET_ORIGIN = process.env.TARGET_ORIGIN || `http://localhost:${PORT}`;
 
 // Hardcoded credentials
 const HARDCODED_USERNAME = 'kharslee';
 const HARDCODED_PASSWORD = '123456789';
 
-// Delay sa pagitan ng bawat request (ms) para hindi ma-overload ang loop
+// Mabigat na settings para sa test endpoint at loop
 const REQUEST_DELAY_MS = 120;
+const LOGIN_WORK_MS = 1800; // 1.8 seconds latency bawat request
+const PBKDF2_ITERATIONS = 250_000; // Mabigat na CPU hashing work
+
+// Rate limiter sa /api/login: max 15 requests bawat 10 seconds per IP
+const RATE_WINDOW_MS = 10_000;
+const RATE_MAX_REQUESTS = 15;
+const hitsByIp = new Map();
+
+function simpleRateLimit(req, res, next) {
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  const now = Date.now();
+  const entry = hitsByIp.get(ip) || { count: 0, resetAt: now + RATE_WINDOW_MS };
+
+  if (now > entry.resetAt) {
+    entry.count = 0;
+    entry.resetAt = now + RATE_WINDOW_MS;
+  }
+
+  entry.count += 1;
+  hitsByIp.set(ip, entry);
+
+  if (entry.count > RATE_MAX_REQUESTS) {
+    return res.status(429).json({
+      success: false,
+      error: 'Too many requests — slow down',
+    });
+  }
+
+  next();
+}
 
 const httpClient = axios.create({
   baseURL: TARGET_ORIGIN,
@@ -36,6 +68,38 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// Mabigat na test /api/login endpoint (async delay + CPU work + rate limit)
+app.get('/api/login', simpleRateLimit, async (req, res) => {
+  const { user, pass } = req.query;
+
+  // 1. Simulated slow network/DB latency
+  await new Promise((resolve) => setTimeout(resolve, LOGIN_WORK_MS));
+
+  // 2. Mabigat na CPU work bawat request
+  const safePass = typeof pass === 'string' ? pass : '';
+  const derivedKey = crypto.pbkdf2Sync(
+    safePass,
+    'heavy-login-test-salt',
+    PBKDF2_ITERATIONS,
+    64,
+    'sha512'
+  );
+
+  if (user === HARDCODED_USERNAME && pass === HARDCODED_PASSWORD && derivedKey.length === 64) {
+    return res.json({
+      success: true,
+      authenticated: true,
+      user: HARDCODED_USERNAME,
+    });
+  }
+
+  return res.status(401).json({
+    success: false,
+    authenticated: false,
+    error: 'Invalid credentials',
+  });
 });
 
 function buildCookieString(responseHeaders) {
@@ -253,5 +317,5 @@ app.get('/api/status', (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log('Continuous Login Loop server running on port ' + PORT);
+  console.log(`Server running on port ${PORT} (target: ${TARGET_ORIGIN})`);
 });
