@@ -10,7 +10,7 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const BASE_URL = `http://localhost:${PORT}`;
+const BASE_URL = 'https://vision.hmwsinc.com:4200';
 
 // Hardcoded credentials
 const HARDCODED_USERNAME = 'kharslee';
@@ -36,24 +36,6 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
-
-app.get('/api/login', (req, res) => {
-  const { user, pass } = req.query;
-
-  if (user === HARDCODED_USERNAME && pass === HARDCODED_PASSWORD) {
-    return res.json({
-      success: true,
-      authenticated: true,
-      user: HARDCODED_USERNAME,
-    });
-  }
-
-  return res.status(401).json({
-    success: false,
-    authenticated: false,
-    error: 'Invalid credentials',
-  });
 });
 
 function buildCookieString(responseHeaders) {
@@ -164,6 +146,7 @@ const loopState = {
   running: false,
   stopRequested: false,
   statusText: 'Idle',
+  targetUrl: BASE_URL,
   username: HARDCODED_USERNAME,
   password: HARDCODED_PASSWORD,
   totalAttempts: 0,
@@ -275,5 +258,5 @@ app.get('/api/status', (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`Server running on ${BASE_URL}`);
+  console.log(`Server running on http://localhost:${PORT} -> target: ${BASE_URL}`);
 });
