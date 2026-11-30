@@ -23,8 +23,8 @@ const CONCURRENCY = 1000;
 const httpClient = axios.create({
   baseURL: BASE_URL,
   timeout: 8000,
-  httpAgent: new http.Agent({ keepAlive: true, maxSockets: 32 }),
-  httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 32 }),
+  httpAgent: new http.Agent({ keepAlive: true, maxSockets: 50 }),
+  httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 50 }),
   headers: {
     Accept: 'application/json, text/plain, */*',
     'X-Requested-With': 'XMLHttpRequest',
