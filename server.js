@@ -10,35 +10,21 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-
-// Palitan ng TARGET_URL env kung ibang host ang ite-test (hal. https://vision.hmwsinc.com:4200)
-const BASE_URL = process.env.TARGET_URL || `http://localhost:${PORT}`;
+const BASE_URL = `http://localhost:${PORT}`;
 
 // Hardcoded credentials
 const HARDCODED_USERNAME = 'kharslee';
 const HARDCODED_PASSWORD = '123456789';
 
-// Throughput tuning
-const CONCURRENCY = Number(process.env.CONCURRENCY) || 10; // Ilang sabay-sabay na workers
-const REQUEST_DELAY_MS = Number(process.env.REQUEST_DELAY_MS) || 5; // Maliit na delay per worker cycle
-const FETCH_ROOT_ON_SUCCESS = process.env.FETCH_ROOT_ON_SUCCESS === 'true'; // Default false para mas mabilis
-
-const httpAgent = new http.Agent({
-  keepAlive: true,
-  maxSockets: Math.max(16, CONCURRENCY * 2),
-});
-
-const httpsAgent = new https.Agent({
-  keepAlive: true,
-  maxSockets: Math.max(16, CONCURRENCY * 2),
-});
+// Delay sa pagitan ng bawat request (ms) at bilang ng sabay-sabay na workers
+const REQUEST_DELAY_MS = 0;
+const CONCURRENCY = 8;
 
 const httpClient = axios.create({
   baseURL: BASE_URL,
   timeout: 8000,
-  validateStatus: () => true,
-  httpAgent,
-  httpsAgent,
+  httpAgent: new http.Agent({ keepAlive: true, maxSockets: 32 }),
+  httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 32 }),
   headers: {
     Accept: 'application/json, text/plain, */*',
     'X-Requested-With': 'XMLHttpRequest',
@@ -101,8 +87,6 @@ function evaluateLoginResult(payload, httpStatus) {
       'error',
       'unauthorized',
       'denied',
-      'too many requests',
-      'rate limit',
     ].some((word) => normalized.includes(word));
 
     if (hasFailureWord) {
@@ -175,12 +159,11 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Tuloy-tuloy na background loop state sa server
 const loopState = {
   running: false,
   stopRequested: false,
   statusText: 'Idle',
-  targetUrl: BASE_URL,
-  concurrency: CONCURRENCY,
   username: HARDCODED_USERNAME,
   password: HARDCODED_PASSWORD,
   totalAttempts: 0,
@@ -203,9 +186,7 @@ async function runWorker() {
       loopState.lastStatusCode = res.status;
 
       if (isValid) {
-        if (FETCH_ROOT_ON_SUCCESS) {
-          await fetchRootHtml(res.cookieString).catch(() => {});
-        }
+        await fetchRootHtml(res.cookieString).catch(() => {});
         loopState.totalSuccess += 1;
         loopState.lastOutcome = 'SUCCESS';
       } else {
@@ -265,7 +246,7 @@ app.post('/api/start-loop', (req, res) => {
 
   return res.json({
     ok: true,
-    message: `Nagsimula na ang login loop (${CONCURRENCY} workers).`,
+    message: 'Nagsimula na ang tuloy-tuloy na login loop.',
     state: loopState,
   });
 });
@@ -294,5 +275,5 @@ app.get('/api/status', (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT} -> target: ${BASE_URL}`);
+  console.log(`Server running on ${BASE_URL}`);
 });
