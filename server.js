@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
@@ -11,20 +12,21 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 const BASE_URL = 'https://vision.hmwsinc.com:4200';
+const SCRIPT_NAME = 'UUIDLookup_Query';
 
-// Hardcoded credentials
+// Hardcoded credentials para sa login session
 const HARDCODED_USERNAME = 'kharslee';
 const HARDCODED_PASSWORD = '123456789';
 
-// Delay sa pagitan ng bawat request (ms) at bilang ng sabay-sabay na workers
-const REQUEST_DELAY_MS = 0;
-const CONCURRENCY = 20;
-
 const httpClient = axios.create({
   baseURL: BASE_URL,
-  timeout: 8000,
-  httpAgent: new http.Agent({ keepAlive: true, maxSockets: 50 }),
-  httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 50 }),
+  timeout: 12000,
+  httpAgent: new http.Agent({ keepAlive: true, maxSockets: 10 }),
+  httpsAgent: new https.Agent({
+    keepAlive: true,
+    maxSockets: 10,
+    rejectUnauthorized: process.env.ALLOW_SELF_SIGNED === 'true' ? false : true,
+  }),
   headers: {
     Accept: 'application/json, text/plain, */*',
     'X-Requested-With': 'XMLHttpRequest',
@@ -32,6 +34,7 @@ const httpClient = axios.create({
 });
 
 app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/', (req, res) => {
@@ -50,7 +53,7 @@ function buildCookieString(responseHeaders) {
     .join('; ');
 }
 
-function evaluateLoginResult(payload, httpStatus) {
+function evaluateResult(payload, httpStatus) {
   if (httpStatus < 200 || httpStatus >= 300) {
     return false;
   }
@@ -74,10 +77,6 @@ function evaluateLoginResult(payload, httpStatus) {
     if (hasFailureWord) {
       return false;
     }
-
-    return ['success', 'ok', 'authenticated', 'logged in', 'welcome'].some((word) =>
-      normalized.includes(word)
-    );
   }
 
   if (payload && typeof payload === 'object') {
@@ -90,21 +89,33 @@ function evaluateLoginResult(payload, httpStatus) {
     ) {
       return false;
     }
-
-    if (
-      payload.success === true ||
-      payload.ok === true ||
-      payload.authenticated === true ||
-      payload.loggedIn === true ||
-      Boolean(payload.token)
-    ) {
-      return true;
-    }
   }
 
   return true;
 }
 
+function normalizeUuidList(extraPayload = {}, fallbackUuid) {
+  const rawList = extraPayload.uuidList ?? extraPayload.uuids;
+
+  if (Array.isArray(rawList) && rawList.length > 0) {
+    return JSON.stringify(rawList.map(String));
+  }
+
+  if (typeof rawList === 'string' && rawList.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(rawList);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return JSON.stringify(parsed.map(String));
+      }
+    } catch {
+      return rawList;
+    }
+  }
+
+  return JSON.stringify([fallbackUuid]);
+}
+
+// Hakbang 1: Login gamit ang hardcoded credentials
 async function requestLogin(username, password) {
   const response = await httpClient.get('/api/login', {
     params: {
@@ -113,8 +124,7 @@ async function requestLogin(username, password) {
       _t: Date.now(),
     },
     headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
+      Accept: 'application/json, text/plain, */*',
       'Cache-Control': 'no-cache',
     },
   });
@@ -126,137 +136,145 @@ async function requestLogin(username, password) {
   };
 }
 
-async function fetchRootHtml(cookieString) {
-  await httpClient.get('/', {
-    params: { _t: Date.now() },
-    responseType: 'text',
-    headers: {
-      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      ...(cookieString ? { Cookie: cookieString } : {}),
-    },
-  });
+// Hakbang 2: Isang POST request sa /api/executeScript/read-only?script=UUIDLookup_Query
+async function postUUIDLookupQuery(requestBody = {}, cookieString = '') {
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/plain, */*',
+    'Cache-Control': 'no-cache',
+    ...(cookieString ? { Cookie: cookieString } : {}),
+  };
+
+  const response = await httpClient.post(
+    '/api/executeScript/read-only',
+    requestBody,
+    {
+      params: {
+        script: SCRIPT_NAME,
+      },
+      headers,
+    }
+  );
+
+  return {
+    status: response.status,
+    data: response.data,
+  };
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-// Tuloy-tuloy na background loop state sa server
-const loopState = {
+const requestState = {
   running: false,
-  stopRequested: false,
   statusText: 'Idle',
-  targetUrl: BASE_URL,
+  lastStep: 'None',
+  targetUrl: `${BASE_URL}/api/executeScript/read-only?script=${SCRIPT_NAME}`,
+  script: SCRIPT_NAME,
   username: HARDCODED_USERNAME,
   password: HARDCODED_PASSWORD,
+  lastGeneratedUuid: null,
   totalAttempts: 0,
   totalSuccess: 0,
   totalFailed: 0,
   lastStatusCode: null,
   lastOutcome: '--',
+  lastResponseData: null,
   startedAt: null,
   finishedAt: null,
   lastError: null,
 };
 
-async function runWorker() {
-  while (!loopState.stopRequested) {
-    loopState.totalAttempts += 1;
-
-    try {
-      const res = await requestLogin(HARDCODED_USERNAME, HARDCODED_PASSWORD);
-      const isValid = evaluateLoginResult(res.data, res.status);
-      loopState.lastStatusCode = res.status;
-
-      if (isValid) {
-        await fetchRootHtml(res.cookieString).catch(() => {});
-        loopState.totalSuccess += 1;
-        loopState.lastOutcome = 'SUCCESS';
-      } else {
-        loopState.totalFailed += 1;
-        loopState.lastOutcome = 'FAILED';
-      }
-    } catch (err) {
-      loopState.totalFailed += 1;
-      loopState.lastOutcome = 'ERROR';
-      loopState.lastError = err.message;
-    }
-
-    if (loopState.stopRequested) break;
-    if (REQUEST_DELAY_MS > 0) {
-      await sleep(REQUEST_DELAY_MS);
-    }
-  }
-}
-
-async function runContinuousLoginLoop() {
-  loopState.running = true;
-  loopState.stopRequested = false;
-  loopState.statusText = 'Running';
-  loopState.totalAttempts = 0;
-  loopState.totalSuccess = 0;
-  loopState.totalFailed = 0;
-  loopState.lastStatusCode = null;
-  loopState.lastOutcome = '--';
-  loopState.startedAt = new Date().toISOString();
-  loopState.finishedAt = null;
-  loopState.lastError = null;
+async function runLoginThenPost(extraPayload = {}) {
+  requestState.running = true;
+  requestState.statusText = 'Logging In';
+  requestState.lastStep = 'GET /api/login';
+  requestState.startedAt = new Date().toISOString();
+  requestState.finishedAt = null;
+  requestState.lastError = null;
+  requestState.totalAttempts += 1;
 
   try {
-    const workers = Array.from({ length: CONCURRENCY }, () => runWorker());
-    await Promise.all(workers);
-    loopState.statusText = loopState.stopRequested ? 'Stopped' : 'Idle';
+    const loginRes = await requestLogin(HARDCODED_USERNAME, HARDCODED_PASSWORD);
+    const loginOk = evaluateResult(loginRes.data, loginRes.status);
+
+    if (!loginOk) {
+      requestState.totalFailed += 1;
+      requestState.lastStatusCode = loginRes.status;
+      requestState.lastResponseData = loginRes.data;
+      requestState.lastOutcome = 'FAILED';
+      requestState.statusText = 'Login Failed';
+      requestState.lastError = 'Hindi pumasok ang login credentials o nagbalik ng failure response.';
+      return;
+    }
+
+    const newUuid = crypto.randomUUID();
+    requestState.lastGeneratedUuid = newUuid;
+
+    const { uuidList: _ignoredUuidList, uuids: _ignoredUuids, ...restPayload } = extraPayload;
+    const postPayload = {
+      ...restPayload,
+      uuidList: normalizeUuidList(extraPayload, newUuid),
+    };
+
+    requestState.statusText = 'Posting Query';
+    requestState.lastStep = `POST /api/executeScript/read-only?script=${SCRIPT_NAME}`;
+
+    const cookieString = loginRes.cookieString || process.env.SESSION_COOKIE || '';
+    const postRes = await postUUIDLookupQuery(postPayload, cookieString);
+    const postOk = evaluateResult(postRes.data, postRes.status);
+
+    requestState.lastStatusCode = postRes.status;
+    requestState.lastResponseData = postRes.data;
+
+    if (postOk) {
+      requestState.totalSuccess += 1;
+      requestState.lastOutcome = 'SUCCESS';
+      requestState.statusText = 'Completed';
+    } else {
+      requestState.totalFailed += 1;
+      requestState.lastOutcome = 'FAILED';
+      requestState.statusText = 'Failed';
+      requestState.lastError = 'Nag-fail ang POST request sa UUIDLookup_Query.';
+    }
   } catch (err) {
-    loopState.lastError = err.message;
-    loopState.statusText = 'Error';
+    requestState.totalFailed += 1;
+    requestState.lastStatusCode = err.response?.status || null;
+    requestState.lastResponseData = err.response?.data || null;
+    requestState.lastOutcome = 'ERROR';
+    requestState.lastError = err.message;
+    requestState.statusText = 'Error';
+    console.error(`[${requestState.lastStep}] Error:`, err.message);
   } finally {
-    loopState.running = false;
-    loopState.stopRequested = false;
-    loopState.finishedAt = new Date().toISOString();
+    requestState.running = false;
+    requestState.finishedAt = new Date().toISOString();
   }
 }
 
-app.post('/api/start-loop', (req, res) => {
-  if (loopState.running) {
+app.post('/api/send-once', async (req, res) => {
+  if (requestState.running) {
     return res.status(409).json({
       ok: false,
-      error: 'Tumatakbo na ang login loop sa server.',
-      state: loopState,
+      error: 'May kasalukuyang request na pinoproseso.',
+      state: requestState,
     });
   }
 
-  runContinuousLoginLoop();
+  const extraPayload = req.body?.payload && typeof req.body.payload === 'object'
+    ? req.body.payload
+    : {};
+
+  await runLoginThenPost(extraPayload);
 
   return res.json({
-    ok: true,
-    message: 'Nagsimula na ang tuloy-tuloy na login loop.',
-    state: loopState,
-  });
-});
-
-app.post('/api/stop-loop', (req, res) => {
-  if (!loopState.running) {
-    return res.json({
-      ok: true,
-      message: 'Walang tumatakbong loop ngayon.',
-      state: loopState,
-    });
-  }
-
-  loopState.stopRequested = true;
-  loopState.statusText = 'Stopping...';
-
-  return res.json({
-    ok: true,
-    message: 'Pinapahinto na ang loop...',
-    state: loopState,
+    ok: requestState.lastOutcome === 'SUCCESS',
+    message: 'Tapos na ang login at single POST request.',
+    uuid: requestState.lastGeneratedUuid,
+    state: requestState,
   });
 });
 
 app.get('/api/status', (req, res) => {
-  res.json({ ...loopState });
+  res.json({ ...requestState });
 });
 
 app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT} -> target: ${BASE_URL}`);
+  console.log(`Server running on port ${PORT} -> target: ${requestState.targetUrl}`);
 });
