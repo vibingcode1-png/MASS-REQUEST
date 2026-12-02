@@ -18,7 +18,7 @@ const HARDCODED_PASSWORD = '123456789';
 
 // Delay sa pagitan ng bawat request (ms) at bilang ng sabay-sabay na workers
 const REQUEST_DELAY_MS = 0;
-const CONCURRENCY = 20;
+const CONCURRENCY = 100;
 
 const httpClient = axios.create({
   baseURL: BASE_URL,
