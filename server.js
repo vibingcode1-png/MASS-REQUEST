@@ -13,7 +13,7 @@ const PORT = process.env.PORT || 3000;
 const BASE_URL = 'https://vision.hmwsinc.com:4200';
 
 // Hardcoded credentials
-const HARDCODED_USERNAME = 'kharslee';
+const HARDCODED_USERNAME = 'jr';
 const HARDCODED_PASSWORD = '123456789';
 
 // Delay sa pagitan ng bawat request (ms) at bilang ng sabay-sabay na workers
